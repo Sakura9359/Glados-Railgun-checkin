@@ -1,0 +1,15 @@
+{
+  "GLADOS_COOKIES": [
+    {
+      "name": "主号",
+      "origin": "glados.cloud",
+      "cookie": "gld:accts=...; gld:accts.sig=...; gld:sess=...; gld:sess.sig=...",
+      "user-agent": ""
+    }
+  ],
+  "PUSHPLUS_TOKEN": "",
+  "PUSHDEER_SENDKEY": "",
+  "SERVERCHAN_SENDKEY": "",
+  "GLADOS_EXCHANGE_PLAN": "none",
+  "GLADOS_VERBOSE": "false"
+}

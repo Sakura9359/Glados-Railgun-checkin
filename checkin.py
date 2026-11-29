@@ -110,6 +110,19 @@ EXTENSION_FALLBACK_HINT = (
 """Cookie 中标识登录态的会话字段"""
 SESSION_FIELDS = ("koa:sess=", "gld:sess=")
 
+"""本地配置文件（无 GitHub Actions 时的配置来源，相对当前工作目录）"""
+CONFIG_FILE = "config.json"
+
+"""config.json 允许的键：与环境变量名一一对应"""
+CONFIG_KEYS = (
+    "GLADOS_COOKIES",
+    "PUSHDEER_SENDKEY",
+    "SERVERCHAN_SENDKEY",
+    "PUSHPLUS_TOKEN",
+    "GLADOS_EXCHANGE_PLAN",
+    "GLADOS_VERBOSE",
+)
+
 """各平台合法 User-Agent（版本号无关，仅平台 token 关键）"""
 PLATFORM_UA = {
     "Windows": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -249,6 +262,45 @@ def safe_call(default: Any):
         return wrapper
 
     return decorator
+
+
+def load_config_file(path: str) -> Tuple[Dict[str, str], str]:
+    """读取 config.json，返回 (键值字典, 错误信息)。
+
+    - 文件不存在 → ({}, "")
+    - 非法 JSON / 顶层不是对象 / 未知键 → ({}, 中文错误信息)，不抛异常
+    - 值不是字符串 → 用 json.dumps 转成文本；None（null）视为未设置，跳过
+    - 用 utf-8-sig 读取，容忍 Windows 记事本写入的 BOM
+    """
+    if not os.path.isfile(path):
+        return {}, ""
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        return {}, f"读取 {path} 失败：{e}"
+
+    if not isinstance(data, dict):
+        return {}, f"{path} 的顶层必须是 JSON 对象"
+
+    unknown = [k for k in data if k not in CONFIG_KEYS]
+    if unknown:
+        return {}, f"{path} 含未知键 {unknown}，只允许 {list(CONFIG_KEYS)}"
+
+    values: Dict[str, str] = {}
+    for key, raw in data.items():
+        if raw is None:
+            continue
+        if isinstance(raw, str):
+            values[key] = raw.strip()
+        elif isinstance(raw, bool):
+            values[key] = "true" if raw else "false"
+        elif isinstance(raw, (int, float)):
+            values[key] = str(raw)
+        else:
+            # 数组/对象：原样序列化回文本，交给 Accounts.parse 等下游解析
+            values[key] = json.dumps(raw, ensure_ascii=False)
+    return values, ""
 
 
 class RunBudget:
@@ -1114,16 +1166,25 @@ class Config:
     DEFAULT_EXCHANGE_PLAN = "none"
     DEFAULT_VERBOSE = False
 
-    def __init__(self, env: Optional[Dict[str, str]] = None):
+    def __init__(self, env: Optional[Dict[str, str]] = None, config_path: Optional[str] = None):
         self.env = env if env is not None else os.environ
+        self.config_path = config_path or CONFIG_FILE
+        # 先读文件：_get 需要它做环境变量缺失时的兜底
+        self.file_values, file_error = load_config_file(self.config_path)
+        self.load_source = "none"
+        self._used_file = False
         self.push_key = ""
         self.serverchan_key = ""
         self.pushplus_token = ""
         self.accounts = Accounts()
         self.exchange_plan = self.DEFAULT_EXCHANGE_PLAN
         self.verbose = self.DEFAULT_VERBOSE
-        self.load_error = ""
+        self.load_error = file_error
+        if file_error:
+            logger.error(f"{LogEmoji.ERROR} {file_error}")
         self._load()
+        if self._used_file:
+            self.load_source = "file"
 
     @property
     def domains(self) -> List[str]:
@@ -1150,7 +1211,22 @@ class Config:
         logger.info(f"{LogEmoji.INFO} 当前 {self.ENV_VERBOSE}: {self.verbose}。")
 
     def _get(self, key: str) -> str:
-        return (self.env.get(key) or "").strip()
+        """取配置值：环境变量优先，空串/未设置时读 config.json 同名键。"""
+        value = (self.env.get(key) or "").strip()
+        if value:
+            if self.load_source == "none":
+                self.load_source = "env"
+            return value
+        stored = self.file_values.get(key, "")
+        if stored:
+            self._used_file = True
+        return stored
+
+    def _add_error(self, message: str) -> None:
+        """追加配置错误；多条错误用「；」拼接，后到的不得覆盖先到的。"""
+        if not message:
+            return
+        self.load_error = f"{self.load_error}；{message}" if self.load_error else message
 
     def _load_push_keys(self) -> None:
         keys = [
@@ -1167,8 +1243,9 @@ class Config:
     def _load_accounts(self) -> None:
         raw = self._get(self.ENV_COOKIES)
         if not raw:
+            where = f"，且 {self.config_path} 中没有" if os.path.isfile(self.config_path) else f"，且未找到 {self.config_path}"
             logger.warning(f"{LogEmoji.WARNING} 环境变量 '{self.ENV_COOKIES}' 未设置。")
-            self.load_error = f"环境变量 {self.ENV_COOKIES} 未设置"
+            self._add_error(f"环境变量 {self.ENV_COOKIES} 未设置{where}")
             return
 
         # 解析失败不抛出：保持 Config 可用（推送密钥有效），由 main 决定退出码并尽力推送错误
@@ -1176,7 +1253,7 @@ class Config:
             self.accounts = Accounts.parse(raw, self.verbose)
         except ValueError as e:
             logger.error(f"{LogEmoji.ERROR} Cookie 解析失败：{e}")
-            self.load_error = f"Cookie 解析失败：{e}"
+            self._add_error(f"Cookie 解析失败：{e}")
 
     def _load_exchange_plan(self) -> None:
         value = self._get(self.ENV_EXCHANGE_PLAN)
