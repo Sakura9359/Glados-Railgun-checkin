@@ -124,6 +124,16 @@ for (const f of ['manifest.json', 'background.js', 'inject.js', 'updater.js']) {
   check(`文件结构说明包含 ${f}`, extReadme.includes(f));
 }
 
+// ---- 8. 本地运行相关文件都在主 README 里说明了 ----
+// README 里 Windows 路径写的是反斜杠，比较前统一成正斜杠
+const readmeFlat = mainReadme.replace(/\\/g, '/');
+for (const f of ['config.example.json', 'run.bat', 'scripts/setup_task.ps1', 'scripts/remove_task.ps1']) {
+  check(`主 README 说明 ${f}`, readmeFlat.includes(f));
+}
+check('主 README 不再要求 Fork / Secret',
+  !/Fork 本仓库|New repository secret/.test(mainReadme));
+check('主 README 说明 --if-not-checked', mainReadme.includes('--if-not-checked'));
+
 console.log('=== 文档一致性测试 ===\n');
 rows.forEach((l) => console.log('  ' + l));
 console.log(`\n${pass}/${total} 通过`);

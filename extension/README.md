@@ -12,7 +12,7 @@
 
 > [!NOTE]
 > 非官方扩展，与 GLaDOS 官方无关。
-> Python / Actions 版本见主库 [README](../README.md)。
+> Python 版本见主库 [README](../README.md)。
 
 ## 🚀 快速开始
 
