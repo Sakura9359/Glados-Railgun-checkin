@@ -1,0 +1,6 @@
+# Windows 脚本的换行是功能性的，不是风格问题：
+# run.bat 是 LF 时 cmd.exe 的括号块会被解析错（实测直接报「不是内部或外部命令」）。
+# 不依赖各机器上的 core.autocrlf 设置。.ps1 的 UTF-8 BOM 存在文件内容里，git 会原样保留。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

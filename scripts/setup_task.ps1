@@ -32,17 +32,22 @@ if (-not (Test-Path $configPath)) {
 }
 
 # 收紧权限：只留当前用户、SYSTEM、管理员可读写（config.json 里是明文 Cookie / token）
+# 用 Modify 而不是 Write,Delete：后者不含「修改权限/删除子项」，带 UAC 提权的编辑器会打不开这个文件。
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 try {
   $acl = New-Object System.Security.AccessControl.FileSecurity
   $acl.SetAccessRuleProtection($true, $false)
   foreach ($id in @($identity, 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators')) {
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-      $id, 'Read,Write,Delete', 'Allow')
+      $id, 'Modify', 'Allow')
     $acl.AddAccessRule($rule)
   }
   Set-Acl -Path $configPath -AclObject $acl
-  Write-Host "      权限已收紧到：$identity、SYSTEM、Administrators"
+  # 读回来核实：Set-Acl 在个别文件系统上是静默失败的
+  $mine = (Get-Acl $configPath).Access |
+    Where-Object { $_.IdentityReference.Value -eq $identity -and $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Modify }
+  if (-not $mine) { throw "读回的权限里没有 $identity 的 Modify" }
+  Write-Host "      权限已收紧到：$identity、SYSTEM、Administrators（Modify）"
 } catch {
   Write-Host "[!] 收紧 config.json 权限失败（不影响运行）：$($_.Exception.Message)" -ForegroundColor Yellow
 }

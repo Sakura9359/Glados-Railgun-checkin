@@ -265,31 +265,35 @@ def safe_call(default: Any):
     return decorator
 
 
-def load_config_file(path: str) -> Tuple[Dict[str, str], str]:
-    """读取 config.json，返回 (键值字典, 错误信息)。
+def load_config_file(path: str) -> Tuple[Dict[str, str], List[str], List[str]]:
+    """读取 config.json，返回 (键值字典, 致命错误列表, 告警列表)，不抛异常。
 
-    - 文件不存在 → ({}, "")
-    - 非法 JSON / 顶层不是对象 / 未知键 → ({}, 中文错误信息)，不抛异常
+    - 文件不存在 → ({}, [], [])
+    - 非法 JSON / 顶层不是对象 → ({}, [致命错误], [])：文件内容整体不可用，必须中止运行
+    - 未知键 → (其余键值照用, [], [告警])：只忽略拼错的键，不连累账号与推送密钥
     - 值不是字符串 → 用 json.dumps 转成文本；None（null）视为未设置，跳过
     - 用 utf-8-sig 读取，容忍 Windows 记事本写入的 BOM
     """
     if not os.path.isfile(path):
-        return {}, ""
+        return {}, [], []
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, ValueError) as e:
-        return {}, f"读取 {path} 失败：{e}"
+        return {}, [f"读取 {path} 失败：{e}"], []
 
     if not isinstance(data, dict):
-        return {}, f"{path} 的顶层必须是 JSON 对象"
+        return {}, [f"{path} 的顶层必须是 JSON 对象"], []
 
-    unknown = [k for k in data if k not in CONFIG_KEYS]
-    if unknown:
-        return {}, f"{path} 含未知键 {unknown}，只允许 {list(CONFIG_KEYS)}"
+    # 未知键只告警不拒收：整份文件丢掉会让账号与推送密钥一起失效，比忽略一个拼错的键更糟。
+    # 告警里要带上是哪些键，用户才改得动。
+    unknown = [str(k) for k in data if k not in CONFIG_KEYS]
+    warnings = [f"{path} 含未知键 {unknown}，已忽略；只允许 {list(CONFIG_KEYS)}"] if unknown else []
 
     values: Dict[str, str] = {}
     for key, raw in data.items():
+        if key not in CONFIG_KEYS:
+            continue
         if raw is None:
             continue
         if isinstance(raw, str):
@@ -301,7 +305,7 @@ def load_config_file(path: str) -> Tuple[Dict[str, str], str]:
         else:
             # 数组/对象：原样序列化回文本，交给 Accounts.parse 等下游解析
             values[key] = json.dumps(raw, ensure_ascii=False)
-    return values, ""
+    return values, [], warnings
 
 
 class RunBudget:
@@ -1171,7 +1175,10 @@ class Config:
         self.env = env if env is not None else os.environ
         self.config_path = config_path or CONFIG_FILE
         # 先读文件：_get 需要它做环境变量缺失时的兜底
-        self.file_values, file_error = load_config_file(self.config_path)
+        self.file_values, fatal, self.load_warnings = load_config_file(self.config_path)
+        # 致命错误（读不了 / 非对象）必须中止；未知键只告警，文件其余内容照用。
+        # 这里不打印：init_logger 还没跑，重定向到日志文件时中文会乱码（见 _load）。
+        self.config_error = "；".join(fatal)
         self.load_source = "none"
         self._used_file = False
         self.push_key = ""
@@ -1180,9 +1187,7 @@ class Config:
         self.accounts = Accounts()
         self.exchange_plan = self.DEFAULT_EXCHANGE_PLAN
         self.verbose = self.DEFAULT_VERBOSE
-        self.load_error = file_error
-        if file_error:
-            logger.error(f"{LogEmoji.ERROR} {file_error}")
+        self.load_error = self.config_error
         self._load()
         if self._used_file:
             self.load_source = "file"
@@ -1198,6 +1203,9 @@ class Config:
     # ---------------- 加载 ----------------
 
     def _load(self) -> None:
+        # 配置文件的问题在这里才打出来：此时 init_logger 已生效，否则重定向到日志文件时中文会乱码
+        for warning in self.load_warnings:
+            logger.error(f"{LogEmoji.ERROR} {warning}")
         self._load_push_keys()
         # verbose 必须先加载：Accounts.parse 需要它来决定新建账号的 verbose 初值
         self._load_verbose()
@@ -1287,9 +1295,11 @@ class Config:
 class Report:
     """一次运行的结果视图：直接读 entry.result，渲染时才生成文本"""
 
-    def __init__(self, accounts: Accounts, error: str = ""):
+    def __init__(self, accounts: Accounts, error: str = "", warnings: Optional[List[str]] = None):
         self.entries = list(accounts)
         self.error = error
+        # 不阻断运行的配置问题（如拼错的键）：正文里提示，但不算失败、不改标题
+        self.warnings = list(warnings or [])
 
     @classmethod
     def failed(cls, error: str) -> "Report":
@@ -1325,6 +1335,8 @@ class Report:
 
         if self.error:
             lines.append(self.error)
+        elif self.warnings:
+            lines.append(f"⚠️ 配置有告警：{'；'.join(self.warnings)}")
         return line_sep.join(lines)
 
 
@@ -1543,8 +1555,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         config = Config()
         report = Report.failed(config.load_error or "未找到有效 Cookie")
 
-        if not config.accounts:
-            # 配置错误（未填 Cookie / 格式非法）应让退出码非零，否则用户永远发现不了
+        if not config.accounts or config.config_error:
+            # 配置错误（未填 Cookie / 配置文件读不了）应让退出码非零，否则用户永远发现不了
             logger.error(f"{LogEmoji.ERROR} {config.load_error or '未找到有效的 Cookie'}，退出程序。")
             exit_code = 1
         else:
@@ -1558,6 +1570,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     return 0
             else:
                 report = runner.run()
+
+            if config.load_warnings:
+                # 未知键之类不阻断运行的问题：让它们在日志和推送正文里都能看到，但不能算失败（不改标题）
+                report.warnings = list(config.load_warnings)
+                logger.warning(f"{LogEmoji.WARNING} 配置有告警：{'；'.join(config.load_warnings)}")
 
             logger.info(f"{LogEmoji.START} 步骤 3: 生成报告")
             logger.info(f"\n{LogEmoji.END} ========== 签到总结 ==========\n{report.title}\n{report.render()}")

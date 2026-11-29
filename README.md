@@ -239,6 +239,9 @@ powershell -ExecutionPolicy Bypass -File scripts\remove_task.ps1
 
 `setup_task.ps1` 可以反复运行：它总是先删掉同名任务再重建，并会把 `config.json` 的权限收紧到「当前用户 + SYSTEM + 管理员」。
 
+> [!NOTE]
+> 权限收紧后请**用当前账户、直接用普通编辑器修改** `config.json`。若某个编辑器会提权运行，可能因为没有继承权限而打不开这个文件——换个不提权的编辑器就行。
+
 ### 配置来源
 
 1. **环境变量优先**：设置了的 `GLADOS_COOKIES` / `PUSHDEER_SENDKEY` / `SERVERCHAN_SENDKEY` / `PUSHPLUS_TOKEN` / `GLADOS_EXCHANGE_PLAN` / `GLADOS_VERBOSE` 会覆盖 `config.json` 里的同名键；
@@ -280,7 +283,8 @@ $env:PUSHPLUS_TOKEN = '...'
 | `Automated check-in detected` / 只给 1 积分 | GLaDOS 判定为自动签到；脚本已适配 challenge，但 TLS/HTTP 指纹、IP、设备等仍可能被识别 → **改用浏览器扩展**，在真实浏览器中完成验证 |
 | `运行超出预算` | 单轮超时，剩余账号被跳过 → 下轮或手动重跑 |
 | `积分请求失败 / 响应解析失败 / 格式异常 / 字段无法解析` | 查总积分失败 → 推送里显示 `总 None 积分`，**不影响签到结果**，可忽略 |
-| `读取 config.json 失败` / `含未知键` | 文件不是合法 JSON、顶层不是对象，或键名拼错 → 对照 `config.example.json` 修正，键名必须与环境变量同名 |
+| `读取 config.json 失败` / `顶层必须是 JSON 对象` | 文件不是合法 JSON 或顶层不是对象 → 对照 `config.example.json` 修正；这类错误会以退出码 1 结束并推送错误摘要 |
+| `含未知键 […]` | 键名拼错（如 `GLADOS_COOKIE`）。只忽略拼错的键，其余配置照常生效，但日志和推送正文里会带一条「配置有告警」，改掉即可消失 |
 | `环境变量 GLADOS_COOKIES 未设置，且未找到 config.json` / `且 config.json 中没有` | 两种来源都没有账号 → 填 `config.json` 或设置环境变量 |
 | `全部账号今天已签到，跳过推送` | 补跑时发现今天已签 → 正常行为，不是错误 |
 

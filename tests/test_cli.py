@@ -23,7 +23,53 @@ class CliArgTest(unittest.TestCase):
         config = checkin.Config.__new__(checkin.Config)
         config.accounts = checkin.Accounts()
         config.load_error = "环境变量 GLADOS_COOKIES 未设置"
+        config.config_error = ""
+        config.load_warnings = []
         return config
+
+    def _config(self):
+        config = self._empty_config()
+        config.accounts = checkin.Accounts([checkin.CookieEntry.build(1, "gld:sess=abc")])
+        config.load_error = ""
+        config.push_key = ""
+        config.serverchan_key = ""
+        config.pushplus_token = ""
+        return config
+
+    def test_broken_config_file_exits_1_even_if_accounts_loaded(self):
+        # 回归：config.json 读不了时必须拦住，不能当成「正常签到 0 个账号」然后退出 0
+        config = self._config()
+        config.config_error = "读取 config.json 失败：Expecting value"
+
+        with mock.patch.object(checkin, "Config", return_value=config), \
+                mock.patch.object(checkin.CookieEntry, "checkin",
+                                  side_effect=AssertionError("配置错误时不该发起签到")), \
+                mock.patch.object(checkin.PushService, "send", lambda svc, report: None):
+            self.assertEqual(checkin.main([]), 1)
+
+    def test_config_warnings_reach_the_report(self):
+        sent = []
+
+        def fake_checkin(entry, config, budget=None):
+            entry.result = checkin.CheckinResult(domain="glados.cloud", code=checkin.CheckinStatus.SUCCESS)
+            return entry.result
+
+        config = self._config()
+        config.load_warnings = ["config.json 含未知键 ['PUSHDEER_SENDKEY']"]
+
+        with mock.patch.object(checkin, "Config", return_value=config), \
+                mock.patch.object(checkin.CookieEntry, "checkin", fake_checkin), \
+                mock.patch.object(checkin.PushService, "send", lambda svc, report: sent.append(report)):
+            self.assertEqual(checkin.main([]), 0)
+
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0].error, "")
+        self.assertIn("PUSHDEER_SENDKEY", sent[0].warnings[0])
+        # 告警不是失败：标题仍应是正常的签到统计，不能被写成「脚本执行出错」
+        self.assertIn("成功 1", sent[0].title)
+        self.assertNotIn("出错", sent[0].title)
+        # 正文末尾仍要能看见告警，否则用户不会去改拼错的键
+        self.assertIn("PUSHDEER_SENDKEY", sent[0].render())
 
 
 class IfNotCheckedTest(unittest.TestCase):
@@ -34,6 +80,8 @@ class IfNotCheckedTest(unittest.TestCase):
         config = checkin.Config.__new__(checkin.Config)
         config.accounts = checkin.Accounts([checkin.CookieEntry.build(1, "gld:sess=abc")])
         config.load_error = ""
+        config.config_error = ""
+        config.load_warnings = []
         config.push_key = ""
         config.serverchan_key = ""
         config.pushplus_token = ""
