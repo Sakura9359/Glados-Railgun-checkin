@@ -196,6 +196,23 @@ def left_days(data: Optional[dict]) -> Optional[int]:
     return days
 
 
+def status_email(data: Optional[dict]) -> str:
+    """从 /api/user/status 响应取账号邮箱，用于推送里区分账号；取不到返回空串。
+
+    探测阶段本来就要请求 status，所以这里不增加任何网络开销。
+    邮箱属于个人信息，只在内存里用，不写日志（日志会脱敏 Cookie，不该顺带泄漏邮箱）。
+    """
+    if not isinstance(data, dict):
+        return ""
+    payload = data.get("data")
+    if not isinstance(payload, dict):
+        return ""
+    email = payload.get("email")
+    if not isinstance(email, str):
+        return ""
+    return email.strip()[:120]
+
+
 def normalize_origin(raw: str) -> str:
     """把 origin 归一化为纯主机名（小写、去协议/路径/端口）。
 
@@ -333,6 +350,7 @@ class CheckinResult:
     points_total: Optional[int] = None  # 账户总积分；None 表示未取到
     exchange: str = ""  # 仅在真正执行兑换时才有值，不含「未配置」这类配置状态
     note: str = ""  # 附加提示（如剩余天数偏少）
+    email: str = ""  # 账号邮箱（探测阶段从 status 取）；拿不到时为空，推送里回退到备注名
     turnstile: bool = False  # 服务端要求 Turnstile，纯 HTTP 无法完成
     code: CheckinStatus = CheckinStatus.FAILURE
 
@@ -401,7 +419,7 @@ class CookieEntry:
         """执行签到，结果写入 self.result 并返回。"""
         self.verbose = config.verbose
 
-        domain, days = self._resolve_domain(config, budget)
+        domain, days, email = self._resolve_domain(config, budget)
         if domain is None:
             self.result = CheckinResult.failure(self.origin or UNPROBED)
             if budget is not None and budget.expired():
@@ -413,24 +431,25 @@ class CookieEntry:
 
         # 探测已耗尽预算时不再发起签到请求：单次签到最长可达 90s，会把整轮拖过预算
         if budget is not None and budget.expired():
-            self.result = CheckinResult(domain=domain, days=days)
+            self.result = CheckinResult(domain=domain, days=days, email=email)
             self.result.note = "运行超时，已跳过签到"
             self.log(domain, LogEmoji.WARNING, "运行超出预算，跳过签到", force=True)
             self._log_result()
             return self.result
 
         with API(domain, self.cookie, label=self.label, verbose=config.verbose, user_agent=self.user_agent) as api:
-            self.result = self._sign_in(api, domain, days, config)
+            self.result = self._sign_in(api, domain, days, config, email)
 
         self._log_result()
         return self.result
 
-    def _sign_in(self, api: "API", domain: str, days: Optional[int], config: "Config") -> CheckinResult:
+    def _sign_in(self, api: "API", domain: str, days: Optional[int], config: "Config", email: str = "") -> CheckinResult:
         """签到 → 查积分 → 可选兑换"""
         self.log(domain, LogEmoji.CHECKIN, "执行签到")
         result = api.checkin()
         result.domain = domain
         result.days = days
+        result.email = email
 
         self.log(domain, LogEmoji.POINTS, "查询总积分")
         result.points_total = api.get_points()
@@ -500,8 +519,8 @@ class CookieEntry:
         ordered.extend(d for d in config.domains if d not in ordered)
         return ordered
 
-    def _probe(self, domain: str, probing: bool, config: "Config") -> Tuple[ProbeResult, Optional[int], Optional[int]]:
-        """探测单域名，返回 (结果类型, 剩余天数, code)。异常按网络问题处理，不中断整轮。"""
+    def _probe(self, domain: str, probing: bool, config: "Config") -> Tuple[ProbeResult, Optional[int], Optional[int], str]:
+        """探测单域名，返回 (结果类型, 剩余天数, code, 邮箱)。异常按网络问题处理，不中断整轮。"""
         try:
             with API(domain, self.cookie, label=self.label, verbose=config.verbose, probing=probing, user_agent=self.user_agent) as api:
                 data = api.fetch_status()
@@ -509,23 +528,24 @@ class CookieEntry:
                     self.cloudflare_blocked = True
         except Exception as e:  # noqa: BLE001 - 单域名失败不应影响其他域名
             logger.warning(f"{LogEmoji.WARNING} 探测 {domain} 时发生异常，按网络错误处理: {e}")
-            return ProbeResult.NETWORK, None, None
+            return ProbeResult.NETWORK, None, None, ""
 
         if data is None:
-            return ProbeResult.NETWORK, None, None
+            return ProbeResult.NETWORK, None, None, ""
         if not isinstance(data, dict):
             logger.warning(f"{LogEmoji.WARNING} 探测 {domain} 返回非对象响应（{type(data).__name__}），按被拒处理")
-            return ProbeResult.REJECTED, None, -2
+            return ProbeResult.REJECTED, None, -2, ""
 
         code = data.get("code", -2)
         if code == 0 and isinstance(data.get("data"), dict):
-            return ProbeResult.HIT, left_days(data), code
-        return ProbeResult.REJECTED, None, code
+            return ProbeResult.HIT, left_days(data), code, status_email(data)
+        return ProbeResult.REJECTED, None, code, ""
 
-    def _resolve_domain(self, config: "Config", budget: Optional[RunBudget] = None) -> Tuple[Optional[str], Optional[int]]:
-        """探测账号实际所属域名，返回 (域名, 剩余天数)；全部失败返回 (None, None)。
+    def _resolve_domain(self, config: "Config", budget: Optional[RunBudget] = None) -> Tuple[Optional[str], Optional[int], str]:
+        """探测账号实际所属域名，返回 (域名, 剩余天数, 邮箱)；全部失败返回 (None, None, "")。
 
-        命中时的 /api/user/status 结果直接复用为签到前的状态查询，不额外增加请求。
+        命中时的 /api/user/status 结果直接复用为签到前的状态查询，不额外增加请求，
+        顺带取出的邮箱用于推送里区分账号。
         首轮短超时快筛，仅对「无响应」的域名用短超时重试一次；总预算到期即停止。
         """
         network: List[str] = []
@@ -535,10 +555,10 @@ class CookieEntry:
             if budget is not None and budget.expired():
                 self.log(self.origin or UNPROBED, LogEmoji.WARNING, "运行超出预算，停止探测剩余域名", force=True)
                 break
-            kind, days, code = self._probe(domain, True, config)
+            kind, days, code, email = self._probe(domain, True, config)
             if kind is ProbeResult.HIT:
                 self.log(domain, LogEmoji.SUCCESS, f"命中登录域名（剩余 {format_days(days)}）", force=True)
-                return domain, days
+                return domain, days, email
             if kind is ProbeResult.NETWORK:
                 network.append(domain)
             else:
@@ -555,20 +575,20 @@ class CookieEntry:
                 if budget is not None and budget.expired():
                     self.log(self.origin or UNPROBED, LogEmoji.WARNING, "运行超出预算，停止重试剩余域名", force=True)
                     break
-                kind, days, code = self._probe(domain, False, config)
+                kind, days, code, email = self._probe(domain, False, config)
                 if kind is ProbeResult.HIT:
                     self.log(domain, LogEmoji.SUCCESS, f"重试后命中登录域名（剩余 {format_days(days)}）", force=True)
-                    return domain, days
+                    return domain, days, email
                 if kind is ProbeResult.REJECTED:
                     network.remove(domain)
                     rejected.append(f"{domain}(code={code})")
 
         if budget is not None and budget.expired():
             # 预算耗尽时已单独提示过，不再输出「均无响应 / 均无权限」这类误导性结论
-            return None, None
+            return None, None, ""
 
         self._report_failure(network, rejected)
-        return None, None
+        return None, None, ""
 
     def _report_failure(self, network: List[str], rejected: List[str]) -> None:
         """按失败原因分类输出，避免「网络故障 / Cookie 失效 / 域名不匹配」混为一谈"""
@@ -1324,9 +1344,8 @@ class Report:
         for entry in self.entries:
             r = entry.result
             emoji, status = STATUS_META.get(r.code, (LogEmoji.ERROR, "签到失败"))
-            # 有备注名就总是显示：单账号也能一眼看出推送来自哪个号；
-            # 没填名字时不显示（不用「未命名」占位，免得每行都是噪音）
-            name_cell = f"{entry.name}  " if entry.name else ""
+            # 邮箱优先（用户希望一眼看出是哪个号）；拿不到时回退到备注名
+            name_cell = f"{r.email or entry.name}  " if (r.email or entry.name) else ""
             line = f"#{entry.index}  {name_cell}{emoji} {status}  {r.domain}  " f"获得 {r.points} 积分 · 剩余 {format_days(r.days)} · 总 {format_points(r.points_total)}"
             if r.exchange:
                 line += f" · {r.exchange}"
