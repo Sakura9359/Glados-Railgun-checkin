@@ -15,8 +15,10 @@ const updater = read('extension/updater.js');
 const optionsJs = read('extension/options.js');
 const extReadme = read('extension/README.md');
 const mainReadme = read('README.md');
-const notes = read('release-notes.md');
-const workflow = read('.github/workflows/gladosCheck.yml');
+// release-notes.md 是发布时的临时产物（.gitignore 忽略），全新克隆里没有：
+// 缺失时跳过题头检查，而不是让整个文档测试崩掉
+const notesPath = path.join(root, 'release-notes.md');
+const notes = fs.existsSync(notesPath) ? fs.readFileSync(notesPath, 'utf8') : '';
 
 const rows = [];
 let pass = 0;
@@ -36,7 +38,7 @@ check('extension/README 声明当前版本正确', extReadme.includes(`当前版
 check('主 README 声明当前版本正确', mainReadme.includes(`当前版本：\`${ver}\``));
 check('主 README 的发布包名示例与版本匹配',
   mainReadme.includes(`glados-checkin-extension-v${ver}.zip`));
-check('release-notes 标题版本匹配', notes.startsWith(`## GLaDOS 自动签到 v${ver}`));
+check('release-notes 标题版本匹配', !notes || notes.startsWith(`## GLaDOS 自动签到 v${ver}`));
 
 // ---- 2. 更新相关数值与代码一致 ----
 const interval = (optionsJs.match(/UPDATE_INTERVAL_MS = ([\d *]+);/) || [])[1];
@@ -93,15 +95,14 @@ for (const [label, url, docWord, envName] of [
   }
   check(`extension/README 记录推送后端 ${label}`,
     new RegExp(`${docWord}`, 'i').test(extReadme) || !new RegExp(`${docWord}Key`).test(bg));
-  // Python 侧的推送环境变量名必须一致
-  if (/pushplus/i.test(bg)) {
-    check(`主 README 记录 ${envName}`, mainReadme.includes(envName));
-    check(`工作流透传 ${envName}`, workflow.includes(envName));
-  }
+  // Python 侧的推送环境变量名必须一致：主 README 的本地部署章节要写全三个变量
+  check(`主 README 记录 ${envName}`, mainReadme.includes(envName));
 }
 
 // ---- 5. 死字段/已删功能不得在文档出现 ----
 check('已删除的 logRetention 不再出现在代码', !/logRetention/.test(bg));
+check('已移除 GitHub Actions：代码与工作流均不再引用',
+  !/actions\/checkout|secrets\.|gladosCheck\.yml/.test(bg + optionsJs) && !fs.existsSync(path.join(root, '.github', 'workflows', 'gladosCheck.yml')));
 check('已删除的 updateBackup 不再出现在代码',
   !/updateBackup/.test(optionsJs) && !/updateBackup/.test(extReadme));
 check('已删除的 btnUpdateDir 不再出现在文档', !/btnUpdateDir|选目录」常驻/.test(extReadme) ||
