@@ -6,9 +6,10 @@ import os
 import re
 import sys
 import time
+from argparse import ArgumentParser, Namespace
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 import requests
@@ -1505,8 +1506,33 @@ class CheckinRunner:
 # --------------------------------------------------------------------------- #
 
 
-def main() -> None:
-    """主流程：加载配置 → 签到 → 渲染报告 → 推送"""
+def _parse_args(argv: Optional[Sequence[str]] = None) -> Namespace:
+    """解析命令行。未知参数由 argparse 抛 SystemExit(2)，--help 抛 SystemExit(0)。"""
+    parser = ArgumentParser(
+        prog="checkin.py",
+        description="GLaDOS 自动签到。配置来自环境变量，缺失时回退到同目录 config.json。",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--if-not-checked",
+        action="store_true",
+        help="全部账号今天都已签到时直接退出 0，不再推送（供本地计划任务补跑时避免重复打扰）",
+    )
+    return parser.parse_args(argv)
+
+
+def _all_checked_in(accounts: "Accounts") -> bool:
+    """本轮所有账号是否都「今天已签到」。
+
+    只认 REPEAT；失败/超时返回 False，避免把网络故障误判成已签到而静默跳过。
+    """
+    entries = list(accounts)
+    return bool(entries) and all(entry.result.code is CheckinStatus.REPEAT for entry in entries)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """主流程：加载配置 → 签到 → 渲染报告 → 推送，返回退出码"""
+    args = _parse_args(argv)
     init_logger()
     exit_code = 0
     config: Optional[Config] = None
@@ -1518,12 +1544,20 @@ def main() -> None:
         report = Report.failed(config.load_error or "未找到有效 Cookie")
 
         if not config.accounts:
-            # 配置错误（未填 Cookie / 格式非法）应让工作流变红，否则用户永远发现不了
+            # 配置错误（未填 Cookie / 格式非法）应让退出码非零，否则用户永远发现不了
             logger.error(f"{LogEmoji.ERROR} {config.load_error or '未找到有效的 Cookie'}，退出程序。")
             exit_code = 1
         else:
             logger.info(f"{LogEmoji.START} 步骤 2: 执行签到")
-            report = CheckinRunner(config).run()
+            runner = CheckinRunner(config)
+            if args.if_not_checked:
+                report = runner.run()
+                if _all_checked_in(config.accounts):
+                    logger.info(f"{LogEmoji.SUCCESS} 全部账号今天已签到，跳过推送（--if-not-checked）")
+                    logger.info(f"{LogEmoji.END} 签到完成")
+                    return 0
+            else:
+                report = runner.run()
 
             logger.info(f"{LogEmoji.START} 步骤 3: 生成报告")
             logger.info(f"\n{LogEmoji.END} ========== 签到总结 ==========\n{report.title}\n{report.render()}")
@@ -1542,9 +1576,8 @@ def main() -> None:
         logger.error(f"{LogEmoji.ERROR} 推送阶段发生异常: {e}")
 
     logger.info(f"{LogEmoji.END} 签到完成")
-    if exit_code:
-        sys.exit(exit_code)
+    return exit_code
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
