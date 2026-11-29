@@ -2,6 +2,7 @@ import logging
 import logging.config
 import datetime
 import re
+import sys
 
 
 """北京时间（UTC+8）"""
@@ -81,5 +82,14 @@ LOGGING_CONFIG = {
 
 def init_logger():
     """初始化日志"""
+    # Windows 控制台默认 GBK：日志里的 emoji / 中文账号名会抛 UnicodeEncodeError 并让整轮签到崩掉
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
     logging.config.dictConfig(LOGGING_CONFIG)
     return logging.getLogger()

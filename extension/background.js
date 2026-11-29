@@ -16,7 +16,7 @@ const ALL_RESOURCE_TYPES = [
 const RULE_ID_BASE = 700000;
 const LOG_LIMIT = 300;
 
-const EXT_VERSION = '1.1.7';
+const EXT_VERSION = '1.1.8';
 
 
 const DEFAULT_SITES = [
@@ -81,6 +81,7 @@ const DEFAULT_SETTINGS = {
   skipIfDone: true,       // 今日已签则跳过
   pushdeerKey: '',        // PushDeer SendKey
   serverchanKey: '',      // ServerChan SendKey
+  pushplusToken: '',      // pushplus+ 用户 token
   minStayMs: 4500,        // 页面停留下限
   maxStayMs: 6500         // 页面停留上限
 };
@@ -1854,7 +1855,7 @@ const STATUS_TEXT = {
 
 /**
  * 推送消息（换行方式按后端区分）：PushDeer 用 type=text，单 \n 即换行；
- * Server酱 按 Markdown 渲染，需行尾两空格 + \n 硬换行。
+ * Server酱 / PushPlus 按 Markdown 渲染，需行尾两空格 + \n 硬换行。
  * @param {string[]|string} content 推荐传行数组
  */
 async function sendPushNotification(settings, title, content) {
@@ -1930,6 +1931,34 @@ async function sendPushNotification(settings, title, content) {
       });
     } catch (e) {
       results.push({ provider: 'ServerChan', ok: false, message: e.message || String(e) });
+    } finally {
+      t.done();
+    }
+  }
+
+  if (settings.pushplusToken) {
+    const t = timeout();
+    try {
+      const resp = await fetch('https://www.pushplus.plus/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: settings.pushplusToken,
+          title,
+          content: serverchanBody,   // Markdown 硬换行，与 ServerChan 一致
+          template: 'markdown'
+        }),
+        signal: t.signal
+      });
+      const data = await resp.json().catch(() => ({}));
+      // code=200 只代表已受理；异步投递结果需用流水号查询
+      results.push({
+        provider: 'PushPlus',
+        ok: resp.ok && Number(data.code) === 200,
+        message: data.msg || ''
+      });
+    } catch (e) {
+      results.push({ provider: 'PushPlus', ok: false, message: e.message || String(e) });
     } finally {
       t.done();
     }
@@ -2449,7 +2478,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({
             ok: results.length > 0 && results.every((r) => r.ok),
             results,
-            error: results.length ? '' : '未配置 PushDeer 或 ServerChan SendKey'
+            error: results.length ? '' : '未配置 PushDeer / ServerChan / PushPlus 密钥'
           });
           break;
         }

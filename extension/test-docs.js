@@ -16,6 +16,7 @@ const optionsJs = read('extension/options.js');
 const extReadme = read('extension/README.md');
 const mainReadme = read('README.md');
 const notes = read('release-notes.md');
+const workflow = read('.github/workflows/gladosCheck.yml');
 
 const rows = [];
 let pass = 0;
@@ -79,6 +80,25 @@ check('声明的最低 Chrome 版本为 103（deflate-raw 需要）',
   manifest.minimum_chrome_version === '103',
   String(manifest.minimum_chrome_version));
 check('extension/README 说明需要 103+', /103\+/.test(extReadme));
+
+// 推送后端：代码里用到的接口域名必须已在 manifest 授权
+for (const [label, url, docWord, envName] of [
+  ['pushdeer', 'pushdeer.com', 'PushDeer', 'PUSHDEER_SENDKEY'],
+  ['serverchan', 'sctapi.ftqq.com', 'ServerChan', 'SERVERCHAN_SENDKEY'],
+  ['pushplus', 'pushplus.plus', 'PushPlus', 'PUSHPLUS_TOKEN']
+]) {
+  const urlRe = new RegExp(`fetch\\('https://[^']*${url.replace(/\./g, '\\.')}`);
+  if (urlRe.test(bg)) {
+    check(`推送后端 ${label} 的接口域名已授权`, hosts.some((h) => h.includes(url)), hosts.join(','));
+  }
+  check(`extension/README 记录推送后端 ${label}`,
+    new RegExp(`${docWord}`, 'i').test(extReadme) || !new RegExp(`${docWord}Key`).test(bg));
+  // Python 侧的推送环境变量名必须一致
+  if (/pushplus/i.test(bg)) {
+    check(`主 README 记录 ${envName}`, mainReadme.includes(envName));
+    check(`工作流透传 ${envName}`, workflow.includes(envName));
+  }
+}
 
 // ---- 5. 死字段/已删功能不得在文档出现 ----
 check('已删除的 logRetention 不再出现在代码', !/logRetention/.test(bg));

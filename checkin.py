@@ -1106,6 +1106,7 @@ class Config:
 
     ENV_PUSH_KEY = "PUSHDEER_SENDKEY"
     ENV_SERVERCHAN_KEY = "SERVERCHAN_SENDKEY"
+    ENV_PUSHPLUS_TOKEN = "PUSHPLUS_TOKEN"
     ENV_COOKIES = "GLADOS_COOKIES"
     ENV_EXCHANGE_PLAN = "GLADOS_EXCHANGE_PLAN"
     ENV_VERBOSE = "GLADOS_VERBOSE"
@@ -1117,6 +1118,7 @@ class Config:
         self.env = env if env is not None else os.environ
         self.push_key = ""
         self.serverchan_key = ""
+        self.pushplus_token = ""
         self.accounts = Accounts()
         self.exchange_plan = self.DEFAULT_EXCHANGE_PLAN
         self.verbose = self.DEFAULT_VERBOSE
@@ -1143,7 +1145,7 @@ class Config:
         logger.info(f"{LogEmoji.INFO} 共加载了 {len(self.accounts)} 个账号用于签到。")
         for account in self.accounts:
             logger.info(f"{LogEmoji.INFO} {LogEmoji.COOKIE}[{account.label}] {LogEmoji.DOMAIN}[{account.origin or '待探测'}] UA={'自定义' if account.user_agent else '默认'}")
-        logger.info(f"{LogEmoji.INFO} 当前 {self.ENV_PUSH_KEY} {'已设置' if self.push_key else '未设置'}，" f"{self.ENV_SERVERCHAN_KEY} {'已设置' if self.serverchan_key else '未设置'}。")
+        logger.info(f"{LogEmoji.INFO} 当前 {self.ENV_PUSH_KEY} {'已设置' if self.push_key else '未设置'}，" f"{self.ENV_SERVERCHAN_KEY} {'已设置' if self.serverchan_key else '未设置'}，" f"{self.ENV_PUSHPLUS_TOKEN} {'已设置' if self.pushplus_token else '未设置'}。")
         logger.info(f"{LogEmoji.INFO} 当前 {self.ENV_EXCHANGE_PLAN}: {self.exchange_plan}。")
         logger.info(f"{LogEmoji.INFO} 当前 {self.ENV_VERBOSE}: {self.verbose}。")
 
@@ -1151,7 +1153,12 @@ class Config:
         return (self.env.get(key) or "").strip()
 
     def _load_push_keys(self) -> None:
-        for key, env_name in (("push_key", self.ENV_PUSH_KEY), ("serverchan_key", self.ENV_SERVERCHAN_KEY)):
+        keys = [
+            ("push_key", self.ENV_PUSH_KEY),
+            ("serverchan_key", self.ENV_SERVERCHAN_KEY),
+            ("pushplus_token", self.ENV_PUSHPLUS_TOKEN),
+        ]
+        for key, env_name in keys:
             value = self._get(env_name)
             setattr(self, key, value)
             if not value:
@@ -1224,7 +1231,7 @@ class Report:
         return f"GLaDOS 签到 · 成功 {success} · 失败 {failed} · 重复 {repeat}"
 
     def render(self, line_sep: str = "\n") -> str:
-        """渲染正文。line_sep：PushDeer 用 \\n；Server酱 用 '  \\n'（Markdown 硬换行）"""
+        """渲染正文。line_sep：PushDeer 用 \\n；Server酱 / PushPlus 用 '  \\n'（Markdown 硬换行）"""
         show_name = len(self.entries) > 1 and any(entry.name for entry in self.entries)
         lines = []
         for entry in self.entries:
@@ -1254,6 +1261,10 @@ class PushBackend:
     def _render(self, report: Report) -> str:
         """渲染正文，子类可覆盖行分隔方式"""
         return report.render("\n")
+
+    def _render_markdown(self, report: Report) -> str:
+        """Markdown 硬换行：行尾两空格 + 换行，且不留段落间距"""
+        return report.render("  \n")
 
 
 class PushDeerBackend(PushBackend):
@@ -1291,7 +1302,7 @@ class ServerChanBackend(PushBackend):
 
     def _render(self, report: Report) -> str:
         # Server酱 按 Markdown 渲染，单 \n 不换行；行尾两空格 + \n 做硬换行，且不留段落间距
-        return report.render("  \n")
+        return self._render_markdown(report)
 
     def send(self, report: Report) -> bool:
         try:
@@ -1311,6 +1322,43 @@ class ServerChanBackend(PushBackend):
             return False
 
 
+class PushPlusBackend(PushBackend):
+    """pushplus+ 后端：POST JSON 到 /send，签发后用消息流水号异步投递"""
+
+    name = "PushPlus"
+    ENDPOINT = "https://www.pushplus.plus/send"
+
+    def __init__(self, token: str):
+        self.token = token
+
+    def send(self, report: Report) -> bool:
+        # 用 Markdown 模板 + 行尾两空格硬换行，与 Server酱 观感一致；正文无需转义 HTML
+        payload = {
+            "token": self.token,
+            "title": report.title,
+            "content": self._render_markdown(report),
+            "template": "markdown",
+        }
+        try:
+            response = requests.post(self.ENDPOINT, json=payload, timeout=(10, 30))
+        except requests.exceptions.RequestException as e:
+            logger.error(f"{LogEmoji.ERROR} [{self.name}] 推送失败: {e}")
+            return False
+
+        try:
+            data = response.json()
+        except ValueError:
+            logger.error(f"{LogEmoji.ERROR} [{self.name}] 推送失败: 响应非 JSON（HTTP {response.status_code}）")
+            return False
+
+        # code=200 只代表服务端已受理，不代表已送达；异步结果需用流水号查询
+        if isinstance(data, dict) and data.get("code") == 200:
+            logger.info(f"{LogEmoji.SUCCESS} [{self.name}] 已提交，流水号 {data.get('data')}")
+            return True
+        logger.error(f"{LogEmoji.ERROR} [{self.name}] 推送失败: 接口返回 {data}")
+        return False
+
+
 class PushService:
     """聚合多个推送后端，向全部已配置的后端发送（都发）"""
 
@@ -1322,6 +1370,8 @@ class PushService:
             self.backends.append(PushDeerBackend(config.push_key))
         if config.serverchan_key:
             self.backends.append(ServerChanBackend(config.serverchan_key))
+        if config.pushplus_token:
+            self.backends.append(PushPlusBackend(config.pushplus_token))
 
     def send(self, report: Report) -> bool:
         """向所有已配置后端发送，任一成功即视为成功"""

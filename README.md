@@ -37,6 +37,7 @@
 | `GLADOS_COOKIES` | **是** | 账号列表，固定 JSON 数组，见[账号配置](#配置-glados_cookies) |
 | `PUSHDEER_SENDKEY` | 否 | PushDeer 推送，见[消息推送](#消息推送) |
 | `SERVERCHAN_SENDKEY` | 否 | Server酱 推送，见[消息推送](#消息推送) |
+| `PUSHPLUS_TOKEN` | 否 | PushPlus 推送，见[消息推送](#消息推送) |
 | `GLADOS_EXCHANGE_PLAN` | 否 | `plan100` / `plan200` / `plan500`，见[积分兑换](#积分兑换) |
 | `GLADOS_VERBOSE` | 否 | `true` / `1` / `yes` 输出详细日志 |
 
@@ -74,10 +75,10 @@ Actions 版是纯 HTTP 请求，**无法通过 Cloudflare Turnstile**。如果�
 
 ### 版本
 
-当前版本：`1.1.7`。
+当前版本：`1.1.8`。
 
 - `extension/` 目录始终是**最新源码**，适合开发者和本地加载；
-- 发布包按版本号命名，例如 `glados-checkin-extension-v1.1.7.zip`；
+- 发布包按版本号命名，例如 `glados-checkin-extension-v1.1.8.zip`；
 - 加载目录不变时扩展 ID 不变，账号数据保留；
 - 不要把 `latest` 当成唯一文件名；以 GitHub Releases 的 **Latest** 为准，版本化包便于回退和排查。
 
@@ -155,8 +156,11 @@ Chrome 不允许扩展写入自己的安装目录，所以首次更新需要你�
 | --- | --- | --- |
 | PushDeer | `PUSHDEER_SENDKEY` | [pushdeer.com](https://www.pushdeer.com/product.html) 下载 App，在 App 内获取 pushkey |
 | Server酱 | `SERVERCHAN_SENDKEY` | [sct.ftqq.com](https://sct.ftqq.com/) 微信扫码登录，在页面获取 SendKey |
+| PushPlus | `PUSHPLUS_TOKEN` | [pushplus.plus](https://www.pushplus.plus/) 微信扫码登录，在「一对一消息」页复制用户 token |
 
-两个可单独或同时配置（都发，任一成功即视为成功）；都不配则跳过推送，不影响签到。
+也可单独或同时配置多个后端（都发，任一成功即视为成功）；全都不配则跳过推送，不影响签到。
+
+> PushPlus 的 `code=200` 只代表服务端**已受理**，投递是异步的；日志里的「流水号」可用于到 pushplus 后台查询最终结果。短时间内推送完全相同的内容会被服务端拒绝（`code=999`「请勿频繁推送相同内容」）。
 
 ### 推送效果
 
@@ -388,6 +392,10 @@ Windows PowerShell 用 `$env:GLADOS_COOKIES='[...]'`。
 - 推送兼容 Server酱。
 
 **2026-11**
+
+**1.1.8**
+
+- 推送新增 PushPlus 后端（Python / Actions 用 `PUSHPLUS_TOKEN`，扩展在设置页填 token），Markdown 硬换行与 Server酱 一致。
 
 **1.1.7**
 

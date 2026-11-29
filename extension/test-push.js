@@ -14,7 +14,7 @@ const noop = () => {};
 const asyncNoop = async () => {};
 
 // ---- 捕获推送请求体 ----
-const captured = { pushdeer: null, serverchan: null };
+const captured = { pushdeer: null, serverchan: null, pushplus: null };
 
 const sandbox = {
   console,
@@ -31,6 +31,14 @@ const sandbox = {
       };
     } else if (String(url).includes('sctapi') || String(url).includes('.send')) {
       captured.serverchan = { desp: params.get('desp'), title: params.get('title'), url: String(url) };
+    } else if (String(url).includes('pushplus')) {
+      const body = init && typeof init.body === 'string' ? JSON.parse(init.body) : {};
+      captured.pushplus = {
+        content: body.content,
+        title: body.title,
+        template: body.template,
+        token: body.token
+      };
     }
     return { ok: true, json: async () => ({ code: 0, data: {} }) };
   },
@@ -88,7 +96,7 @@ const EXPECTED = {
   }
 };
 
-const settings = { pushdeerKey: 'PDTEST', serverchanKey: 'SCTTEST', notifyEnabled: false };
+const settings = { pushdeerKey: 'PDTEST', serverchanKey: 'SCTTEST', pushplusToken: 'PPTEST', notifyEnabled: false };
 
 const cases = [
   {
@@ -116,6 +124,7 @@ const cases = [
   for (const c of cases) {
     captured.pushdeer = null;
     captured.serverchan = null;
+    captured.pushplus = null;
     await notifySummary(c.results, settings, 0);
 
     const exp = EXPECTED[c.expect];
@@ -124,7 +133,10 @@ const cases = [
       ['PushDeer type', captured.pushdeer && captured.pushdeer.type, 'text'],
       ['PushDeer title', captured.pushdeer && captured.pushdeer.text, exp.title],
       ['ServerChan desp', captured.serverchan && captured.serverchan.desp, exp.serverchan],
-      ['ServerChan title', captured.serverchan && captured.serverchan.title, exp.title]
+      ['ServerChan title', captured.serverchan && captured.serverchan.title, exp.title],
+      // PushPlus 与 ServerChan 同为 Markdown 硬换行，正文应逐字一致
+      ['PushPlus content', captured.pushplus && captured.pushplus.content, exp.serverchan],
+      ['PushPlus template', captured.pushplus && captured.pushplus.template, 'markdown']
     ];
 
     for (const [label, actual, expected] of checks) {
@@ -166,7 +178,7 @@ const cases = [
 
   console.log('=== 推送格式对比（基准 = Python Report.render）===\n');
   rows.forEach((l) => console.log('  ' + l));
-  const total = cases.length * 5 + 4;
+  const total = cases.length * 7 + 4;
   console.log(`\n${pass}/${total} 通过`);
 
   // 附：换行可视化，便于人眼确认

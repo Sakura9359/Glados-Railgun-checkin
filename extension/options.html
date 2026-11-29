@@ -295,6 +295,13 @@
           <div class="field-hint">ServerChan 的 SendKey，签到结果会推送到微信。</div>
         </div>
 
+        <div class="field">
+          <label for="pushplusToken">PushPlus Token</label>
+          <input type="password" id="pushplusToken" class="input" autocomplete="off"
+                 placeholder="32 位用户 token；留空不启用">
+          <div class="field-hint">pushplus+ 的用户 token，可从 pushplus.plus 个人中心获取。</div>
+        </div>
+
         <div class="form-actions">
           <button class="btn btn-primary" id="btnSavePush">保存推送配置</button>
           <button class="btn btn-ghost" id="btnTestPush">发送测试推送</button>

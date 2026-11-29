@@ -75,7 +75,7 @@ railgun.info
 | 验证未完成时保留标签页 | 开 | 不自动关闭签到页，方便接着手动完成验证 |
 | 自动点击 Cloudflare 验证框 | 关 | 实验性；用 debugger 点击 Cloudflare iframe 复选框，图片题仍需手动 |
 | 打开设置页时检查更新 | 开 | 只读 GitHub Release 版本号，1 小时内最多一次；关闭后完全不联网检查 |
-| 远程推送 | 空 | PushDeer / ServerChan |
+| 远程推送 | 空 | PushDeer / ServerChan / PushPlus |
 
 > 自动点击需要 `debugger` 权限。Chrome 不允许把 `debugger` 作为可选权限，因此即使关闭自动点击，安装时也会看到调试权限提示；开启后 Chrome 可能在点击瞬间显示“扩展正在调试此浏览器”，失败会自动转为置顶页面并等待人工完成。
 
@@ -109,7 +109,8 @@ railgun.info
 支持：
 
 - PushDeer SendKey；
-- ServerChan SendKey。
+- ServerChan SendKey；
+- PushPlus 用户 token。
 
 配置后，批量签到结束发送一条汇总；单账号手动签到即时发送。  
 推送格式与 Python 脚本 `Report.render` 逐字一致：
@@ -128,17 +129,18 @@ GLaDOS 签到 · 成功 1 · 失败 1 · 重复 1
 |---|---|---|---|
 | PushDeer | `type=text` | `\n` | Python 用 `pypushdeer.send_text()`，即纯文本 |
 | ServerChan | Markdown | `  \n` | 行尾两空格做硬换行；单 `\n` 会被渲染成一段 |
+| PushPlus | Markdown | `  \n` | 与 ServerChan 一致；`code=200` 只代表已受理 |
 
 > 推送里的 `⏎` 位置由 `sendPushNotification` 按后端分别拼接，`node test-push.js` 做逐字比对。
 
-推送配置独立于桌面通知；两个 SendKey 都留空则不推送。
+推送配置独立于桌面通知；三个密钥都留空则不推送。
 
 ## 🔒 数据与权限
 
 - 账号、Cookie、推送 Key、日志只保存在本机浏览器，不会上传到任何服务器；
 - Cookie 和 SendKey 为明文存储，请勿分享浏览器 Profile；
 - Cookie 注入规则只作用于该账号所属站点域（含子域），不会把会话 Cookie 带到第三方请求上；
-- 除 GLaDOS 接口外，只会在配置推送后请求 PushDeer / ServerChan；
+- 除 GLaDOS 接口外，只会在配置推送后请求 PushDeer / ServerChan / PushPlus；
 - 开启「检查更新」时（默认开启）会读取 GitHub Release 版本号，1 小时内最多一次，可关闭；
 - 扩展不在页面中注入广告，不加载远程代码。
 
@@ -155,29 +157,28 @@ GLaDOS 签到 · 成功 1 · 失败 1 · 重复 1
 | `cookies` | 读取当前登录态，便于配置 |
 | `debugger` | 实验性自动点击 Cloudflare 验证框；仅在点击瞬间附加 |
 | `host_permissions` | 8 个 GLaDOS 域名、推送接口、GitHub API 与 `*.githubusercontent.com`（Release 下载重定向域名） |
-
 ## 🔄 版本与更新
 
-当前版本：`1.1.7`。
+当前版本：`1.1.8`。
 
 - `extension/` 目录始终是最新源码；
-- 发布包按版本命名，例如 `glados-checkin-extension-v1.1.7.zip`；
+- 发布包按版本命名，例如 `glados-checkin-extension-v1.1.8.zip`；
 - 加载目录不变时扩展 ID 不变，账号数据保留；
 - 下载发布包请以 GitHub Releases 的 **Latest** 为准。
 
 ### 内置更新（1.1.0 新增）
 
-设置页顶部只有**一行**：`v1.1.7 · 已是最新` ＋ 一个按钮。发现新版本时才变成
-`v1.1.7 → v1.1.8  有新版本` ＋「更新到 v1.1.8」（更新说明折叠在旁边的文字按钮里）。
+设置页顶部只有**一行**：`v1.1.8 · 已是最新` ＋ 一个按钮。发现新版本时才变成
+`v1.1.8 → v1.1.9  有新版本` ＋「更新到 v1.1.9」（更新说明折叠在旁边的文字按钮里）。
 
 界面状态：
 
 | 情形 | 显示 |
 |---|---|
-| 打开设置页 | 先显示缓存结论；过期则 `v1.1.7 · 正在检查…`（此期间不显示按钮） |
-| 已是最新 | `v1.1.7 · 已是最新（刚刚检查）` ＋「检查更新」 |
-| 有新版本 | `v1.1.7 → v1.1.8  有新版本` ＋「更新到 v1.1.8」 |
-| 更新完成 | `已更新到 v1.1.8 · 需重新加载生效` ＋「重新加载」 |
+| 打开设置页 | 先显示缓存结论；过期则 `v1.1.8 · 正在检查…`（此期间不显示按钮） |
+| 已是最新 | `v1.1.8 · 已是最新（刚刚检查）` ＋「检查更新」 |
+| 有新版本 | `v1.1.8 → v1.1.9  有新版本` ＋「更新到 v1.1.9」 |
+| 更新完成 | `已更新到 v1.1.9 · 需重新加载生效` ＋「重新加载」 |
 | 检查失败 | 红底 `检查失败：<原因>` ＋「检查更新」 |
 
 流程：
