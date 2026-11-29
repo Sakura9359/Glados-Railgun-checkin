@@ -32,24 +32,52 @@ if (-not (Test-Path $configPath)) {
 }
 
 # 收紧权限：只留当前用户、SYSTEM、管理员可读写（config.json 里是明文 Cookie / token）
-# 用 Modify 而不是 Write,Delete：后者不含「修改权限/删除子项」，带 UAC 提权的编辑器会打不开这个文件。
+# 用 Modify 而不是 Read,Write,Delete：后者不含「修改权限/删除子项」，带 UAC 提权的编辑器会打不开这个文件。
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+# Modify 的位掩码，用于「是否已收紧」与「读回核实」两处判断
+$modifyBits = ([Security.AccessControl.FileSystemRights]'Modify').value__
 try {
-  $acl = New-Object System.Security.AccessControl.FileSecurity
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($id in @($identity, 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators')) {
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-      $id, 'Modify', 'Allow')
-    $acl.AddAccessRule($rule)
+  # 只在需要时改动：已经收紧过就别再碰（显式重写 ACL 需要 SeSecurityPrivilege，
+  # 而 Windows 在「写入 ACCESS_ALLOWED_ACE 中未出现的受保护 SID」时才校验它——
+  # 首次从继承创建时不需要，之后重复写入就可能被拒，所以幂等靠这个提前返回实现）。
+  $current = Get-Acl $configPath
+  $granted = @($current.Access | Where-Object {
+    $_.IdentityReference.Value -eq $identity -and
+    $_.AccessControlType -eq 'Allow' -and
+    (([int]$_.FileSystemRights -band $modifyBits) -eq $modifyBits)
+  })
+  if ($current.AreAccessRulesProtected -and $granted.Count -gt 0) {
+    Write-Host "      config.json 权限已是收紧状态，无需改动"
+  } else {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($id in @($identity, 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators')) {
+      $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        $id, 'Modify', 'Allow')
+      $acl.AddAccessRule($rule)
+    }
+    Set-Acl -Path $configPath -AclObject $acl
+    Write-Host "      权限已收紧到：$identity、SYSTEM、Administrators（Modify）"
   }
-  Set-Acl -Path $configPath -AclObject $acl
-  # 读回来核实：Set-Acl 在个别文件系统上是静默失败的
-  $mine = (Get-Acl $configPath).Access |
-    Where-Object { $_.IdentityReference.Value -eq $identity -and $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Modify }
-  if (-not $mine) { throw "读回的权限里没有 $identity 的 Modify" }
-  Write-Host "      权限已收紧到：$identity、SYSTEM、Administrators（Modify）"
+
+  # 读回来核实：Set-Acl 在个别文件系统上会静默失败。
+  # 不能写成 `-band Modify`：只装了「Write」的规则也会命中这个判断，等于放过了被降权的场景。
+  # 这里要求 Modify 的每一位都在同一条 Allow 规则里，并确认继承已断开。
+  $readBack = Get-Acl $configPath
+  $ok = @($readBack.Access | Where-Object {
+    $_.IdentityReference.Value -eq $identity -and
+    $_.AccessControlType -eq 'Allow' -and
+    (([int]$_.FileSystemRights -band $modifyBits) -eq $modifyBits)
+  }).Count -gt 0
+  if (-not $ok) { throw "读回的权限里没有 $identity 的完整 Modify" }
+  if (-not $readBack.AreAccessRulesProtected) { throw "继承权限没有断开，其他账户可能仍能读取" }
 } catch {
-  Write-Host "[!] 收紧 config.json 权限失败（不影响运行）：$($_.Exception.Message)" -ForegroundColor Yellow
+  Write-Host ''
+  Write-Host "[!] 未能收紧 config.json 的权限（不影响签到，但文件里有明文 Cookie）：" -ForegroundColor Yellow
+  Write-Host "    $($_.Exception.Message)" -ForegroundColor Yellow
+  Write-Host "    处理方式：以管理员身份重开 PowerShell 运行本脚本（仅权限这一步需要提权）；" -ForegroundColor Yellow
+  Write-Host "    或者手动：右键 config.json → 属性 → 安全，去掉「Users」等无关账户。" -ForegroundColor Yellow
+  Write-Host ''
 }
 
 Write-Host "[3/5] 检查环境变量污染"
