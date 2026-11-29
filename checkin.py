@@ -1320,12 +1320,13 @@ class Report:
 
     def render(self, line_sep: str = "\n") -> str:
         """渲染正文。line_sep：PushDeer 用 \\n；Server酱 / PushPlus 用 '  \\n'（Markdown 硬换行）"""
-        show_name = len(self.entries) > 1 and any(entry.name for entry in self.entries)
         lines = []
         for entry in self.entries:
             r = entry.result
             emoji, status = STATUS_META.get(r.code, (LogEmoji.ERROR, "签到失败"))
-            name_cell = f"{entry.name or '未命名'}  " if show_name else ""
+            # 有备注名就总是显示：单账号也能一眼看出推送来自哪个号；
+            # 没填名字时不显示（不用「未命名」占位，免得每行都是噪音）
+            name_cell = f"{entry.name}  " if entry.name else ""
             line = f"#{entry.index}  {name_cell}{emoji} {status}  {r.domain}  " f"获得 {r.points} 积分 · 剩余 {format_days(r.days)} · 总 {format_points(r.points_total)}"
             if r.exchange:
                 line += f" · {r.exchange}"
